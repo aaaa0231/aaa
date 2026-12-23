@@ -4,7 +4,8 @@
 manga-adfree-proxy
 ==================
 
-soraraw.org / mangarawad.mobi をローカルでプロキシし、広告と新しいタブ遷移を消す。
+soraraw.org / mangarawad.mobi をローカルまたはサーバ上でプロキシし、
+広告と新しいタブ遷移を消す。
 
   1. 同一ホスト以外の <script> / <iframe> を全部落とす（＝未知の広告網も自動で死ぬ）
   2. window.open を同一タブ遷移に差し替え、全リンクを target="_self" に固定
@@ -14,14 +15,14 @@ soraraw.org / mangarawad.mobi をローカルでプロキシし、広告と新�
 使い方:
     pip install -r requirements.txt
     python mangaraw_clean.py
-    → http://127.0.0.1:5055/ を開く（サイト選択画面が出ます）
+    → http://127.0.0.1:5055/ を開く
 
-オプション:
-    --port 5055       待ち受けポート
-    --host 127.0.0.1  待ち受けアドレス（LAN 公開なら 0.0.0.0）
-    --no-browser      ブラウザを自動で開かない
-    --keep-fb         Facebook コメント欄を残す
-    --allow HOST      追加で許可する第三者ホスト（複数指定可）
+環境変数:
+    PORT           待ち受けポート（Render 等が自動設定）
+    HOST           待ち受けアドレス（既定 127.0.0.1）
+    KEEP_FB=1      Facebook コメント欄を残す
+    DIRECT_IMAGES=1  画像をプロキシせず本家 CDN から直接読む（帯域節約）
+    ALLOW_HOSTS   追加で許可する第三者ホスト（カンマ区切り）
 """
 
 from __future__ import annotations
@@ -100,7 +101,12 @@ SITE_HOSTS = {c["host"] for c in SITES.values()}
 SITE_HOSTS |= {"www." + h for h in SITE_HOSTS}
 
 KEEP_FB = os.environ.get("KEEP_FB") == "1"
-ALLOW_EXTRA: set[str] = set()
+DIRECT_IMAGES = os.environ.get("DIRECT_IMAGES") == "1"
+ALLOW_EXTRA: set[str] = {
+    h.strip().lower()
+    for h in os.environ.get("ALLOW_HOSTS", "").split(",")
+    if h.strip()
+}
 
 EXTRA_CSS = """
 /* ===== ad-free ===== */
@@ -235,6 +241,8 @@ def rewrite_url(raw: str, base: str, site: str) -> str:
         return f"/s/{target}{path}" + (("?" + parts.query) if parts.query else "")
 
     if host in IMG_HOSTS or host.startswith("st."):
+        if DIRECT_IMAGES:
+            return absolute
         return "/__img?u=" + quote(absolute, safe="")
 
     return absolute
@@ -246,7 +254,9 @@ def rewrite_url(raw: str, base: str, site: str) -> str:
 def sanitize(html: str, base_url: str, site: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
 
-    for meta in soup.find_all("meta", attrs={"http-equiv": re.compile("Content-Security-Policy", re.I)}):
+    for meta in soup.find_all(
+        "meta", attrs={"http-equiv": re.compile("Content-Security-Policy", re.I)}
+    ):
         meta.decompose()
 
     for el in list(soup.find_all(["script", "link", "iframe", "ins", "noscript"])):
@@ -357,16 +367,19 @@ def image_proxy():
     target = request.args.get("u", "")
     if not target.startswith("http"):
         abort(400)
-    referer = next((f"https://{h}/" for h in SITE_HOSTS if h in target), "https://soraraw.org/")
+    referer = next((f"https://{h}/" for h in SITE_HOSTS if h in target),
+                   "https://soraraw.org/")
     try:
-        r = SESSION.get(target, headers={"Referer": referer,
-                                         "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"},
-                        timeout=30)
+        r = SESSION.get(target, headers={
+            "Referer": referer,
+            "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
+        }, timeout=30)
     except requests.RequestException as exc:
         abort(502, str(exc))
     if r.status_code >= 400:
         abort(r.status_code)
-    return Response(r.content, content_type=r.headers.get("Content-Type", "image/jpeg"),
+    return Response(r.content,
+                    content_type=r.headers.get("Content-Type", "image/jpeg"),
                     headers={"Cache-Control": "public, max-age=86400"})
 
 
@@ -418,19 +431,17 @@ def proxy(site: str, path: str):
 
 
 def main() -> None:
-    global KEEP_FB
     ap = argparse.ArgumentParser(description="manga ad-free local proxy")
-    ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=5055)
-    ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", 5055)))
+    ap.add_argument("--no-browser", action="store_true",
+                    default=bool(os.environ.get("PORT")))
     ap.add_argument("--keep-fb", action="store_true")
     ap.add_argument("--allow", action="append", default=[],
                     help="追加で許可する第三者ホスト")
     args = ap.parse_args()
 
-    if args.keep_fb:
-        KEEP_FB = True
-    ALLOW_EXTRA.update(args.allow)
+    ALLOW_EXTRA.update(h.lower() for h in args.allow)
 
     url = f"http://{args.host}:{args.port}/"
     print(f"→ {url}   (Ctrl+C で停止)")
