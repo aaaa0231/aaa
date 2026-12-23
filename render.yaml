@@ -15,3 +15,5 @@ services:
         value: "0"
       - key: KEEP_FB
         value: "0"
+       - key: BASE_URL
+        value: https://manga-adfree-proxy.onrender.com
