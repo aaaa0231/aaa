@@ -102,6 +102,15 @@ SITE_HOSTS |= {"www." + h for h in SITE_HOSTS}
 
 KEEP_FB = os.environ.get("KEEP_FB") == "1"
 DIRECT_IMAGES = os.environ.get("DIRECT_IMAGES") == "1"
+# 外部プロキシ（GUST 等）経由でも壊れないよう URL を絶対化する基点。
+# 例: BASE_URL=https://manga-adfree-proxy.onrender.com
+BASE = os.environ.get("BASE_URL", "").rstrip("/")
+
+
+def abs_url(path: str) -> str:
+    return BASE + path if BASE else path
+
+
 ALLOW_EXTRA: set[str] = {
     h.strip().lower()
     for h in os.environ.get("ALLOW_HOSTS", "").split(",")
@@ -166,7 +175,7 @@ SHIM_JS = r"""
   function fixSt(img) {
     var s = img.getAttribute("src") || "";
     if (s.indexOf("//st.") === 0) {
-      img.src = "/__img?u=" + encodeURIComponent("https:" +
+      img.src = "__PREFIX__" + encodeURIComponent("https:" +
         s.replace(/^\/\/st\.[^/]+/, "//" + CDN));
     }
   }
@@ -238,12 +247,12 @@ def rewrite_url(raw: str, base: str, site: str) -> str:
         target = next((k for k, v in SITES.items()
                        if v["host"] == host.replace("www.", "")), site)
         path = parts.path or "/"
-        return f"/s/{target}{path}" + (("?" + parts.query) if parts.query else "")
+        return abs_url(f"/s/{target}{path}") + (("?" + parts.query) if parts.query else "")
 
     if host in IMG_HOSTS or host.startswith("st."):
         if DIRECT_IMAGES:
             return absolute
-        return "/__img?u=" + quote(absolute, safe="")
+        return abs_url("/__img?u=" + quote(absolute, safe=""))
 
     return absolute
 
@@ -278,16 +287,16 @@ def sanitize(html: str, base_url: str, site: str) -> str:
             if el.get("data-type") == "facebook":
                 el.decompose()
 
+    host_val = f'"{urlsplit(BASE).netloc}/s/{site}"' if BASE else f'location.host + "/s/{site}"'
+    root_val = f'"{BASE}/s/{site}"' if BASE else f'location.origin + "/s/{site}"'
     for el in soup.find_all("script"):
         if el.get("src"):
             continue
         body = el.string or ""
         if not body:
             continue
-        body = re.sub(r'gOpts\.host\s*=\s*"[^"]*"',
-                      f'gOpts.host = location.host + "/s/{site}"', body)
-        body = re.sub(r'gOpts\.siteRoot\s*=\s*"[^"]*"',
-                      f'gOpts.siteRoot = location.origin + "/s/{site}"', body)
+        body = re.sub(r'gOpts\.host\s*=\s*"[^"]*"', f"gOpts.host = {host_val}", body)
+        body = re.sub(r'gOpts\.siteRoot\s*=\s*"[^"]*"', f"gOpts.siteRoot = {root_val}", body)
         body = re.sub(r'(["\'])https://[a-z0-9.-]+\1', "location.origin", body)
         el.string = body
 
@@ -307,12 +316,14 @@ def sanitize(html: str, base_url: str, site: str) -> str:
         head = soup.new_tag("head")
         (soup.html or soup).insert(0, head)
 
-    base_tag = soup.new_tag("base", href=f"/s/{site}/")
+    base_tag = soup.new_tag("base", href=abs_url(f"/s/{site}/"))
     base_tag["target"] = "_self"
     head.insert(0, base_tag)
 
     shim = soup.new_tag("script")
-    shim.string = SHIM_JS.replace("__HOST__", SITES[site]["host"])
+    shim.string = (SHIM_JS
+                   .replace("__HOST__", SITES[site]["host"])
+                   .replace("__PREFIX__", abs_url("/__img?u=")))
     head.insert(1, shim)
 
     style = soup.new_tag("style")
@@ -335,7 +346,7 @@ def sanitize(html: str, base_url: str, site: str) -> str:
 @app.get("/")
 def landing():
     cards = "".join(
-        f'<a class="card" href="/s/{key}/" style="--c:{cfg["color"]}">'
+        f'<a class="card" href="{abs_url(f"/s/{key}/")}" style="--c:{cfg["color"]}">'
         f'<span class="dot"></span>{cfg["label"]}'
         f'<small>{cfg["host"]}</small></a>'
         for key, cfg in SITES.items()
@@ -431,6 +442,8 @@ def proxy(site: str, path: str):
 
 
 def main() -> None:
+    global BASE
+
     ap = argparse.ArgumentParser(description="manga ad-free local proxy")
     ap.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", 5055)))
@@ -439,8 +452,11 @@ def main() -> None:
     ap.add_argument("--keep-fb", action="store_true")
     ap.add_argument("--allow", action="append", default=[],
                     help="追加で許可する第三者ホスト")
+    ap.add_argument("--base", default=os.environ.get("BASE_URL", ""),
+                    help="絶対URLの基点（外部プロキシ経由で使う場合に指定）")
     args = ap.parse_args()
 
+    BASE = args.base.rstrip("/")
     ALLOW_EXTRA.update(h.lower() for h in args.allow)
 
     url = f"http://{args.host}:{args.port}/"
@@ -452,3 +468,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+```[cite: 1]
