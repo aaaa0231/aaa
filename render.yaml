@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: manga-adfree-proxy
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn wsgi:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 60 --access-logfile -
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.6
+      - key: DIRECT_IMAGES
+        value: "0"
+      - key: KEEP_FB
+        value: "0"
